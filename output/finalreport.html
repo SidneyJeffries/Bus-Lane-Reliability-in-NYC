@@ -3255,6 +3255,7 @@ window.Quarto = {
   </ul></li>
   <li><a href="#limitations" id="toc-limitations" class="nav-link" data-scroll-target="#limitations"><span class="header-section-number">6</span> Limitations</a></li>
   <li><a href="#next-steps" id="toc-next-steps" class="nav-link" data-scroll-target="#next-steps"><span class="header-section-number">7</span> Next steps</a></li>
+  <li><a href="#ai-disclaimer" id="toc-ai-disclaimer" class="nav-link" data-scroll-target="#ai-disclaimer"><span class="header-section-number">8</span> AI Disclaimer</a></li>
   
   </ul>
 </nav>
@@ -4545,9 +4546,15 @@ Table 9: Potential B41 local speed on Flatbush Av with a Fulton-style bus lane 
 <li>Revisit the late threshold and the checkpoint coverage for on-time performance.</li>
 </ul>
 </section>
+<section id="ai-disclaimer" class="level1" data-number="8">
+<h1 data-number="8"><span class="header-section-number">8</span> AI Disclaimer</h1>
+<ul>
+<li>** AI was used to help troubleshoot coding during this project, enhance the prediction model for the B41, and organize the findings within this Quarto document.</li>
+</ul>
+</section>
 
 
-<div id="quarto-appendix" class="default"><section id="appendix-code-and-outputs" class="level1 appendix" data-number="8"><h2 class="anchored quarto-appendix-heading"><span class="header-section-number">8</span> Appendix: code and outputs</h2><div class="quarto-appendix-contents">
+<div id="quarto-appendix" class="default"><section id="appendix-code-and-outputs" class="level1 appendix" data-number="9"><h2 class="anchored quarto-appendix-heading"><span class="header-section-number">9</span> Appendix: code and outputs</h2><div class="quarto-appendix-contents">
 
 <table class="caption-top table">
 <colgroup>
@@ -4592,8 +4599,8 @@ Table 9: Potential B41 local speed on Flatbush Av with a Fulton-style bus lane 
 </tbody>
 </table>
 <p>All figures are in <code>figures/</code>. To rebuild them, run <code>flatbush_vs_fulton.py</code> and then <code>predict_otp.py</code> from the project folder. Then render this report with <code>quarto render output/finalreport.qmd</code>.</p>
-<section id="full-scripts" class="level2" data-number="8.1">
-<h2 data-number="8.1" class="anchored" data-anchor-id="full-scripts"><span class="header-section-number">8.1</span> Full scripts</h2>
+<section id="full-scripts" class="level2" data-number="9.1">
+<h2 data-number="9.1" class="anchored" data-anchor-id="full-scripts"><span class="header-section-number">9.1</span> Full scripts</h2>
 <details class="code-fold report-code"><summary>corridors.py: comparison route and lanes-on hours <span class="code-src">code/corridors.py</span></summary>
 <div class="sourceCode" id="cb13" data-startfrom="1"><pre class="sourceCode numberSource python number-lines code-with-copy"><code class="sourceCode python"><span id="cb13-1"><a href="#cb13-1"></a><span class="co"># Which route the B41 local on Flatbush Ave is compared with. flatbush_vs_fulton.py and predict_otp.py both</span></span>
 <span id="cb13-2"><a href="#cb13-2"></a><span class="co"># read this, so switching COMPARISON switches every table, chart, map and file name.</span></span>
