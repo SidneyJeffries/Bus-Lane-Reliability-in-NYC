@@ -1,7 +1,12 @@
-# Flatbush Ave (B41, no bus lanes) vs Fulton St (B25, peak-hour bus lanes), for each comparison period in PERIODS:
+# Flatbush Ave (B41 local, nearly no bus lanes) vs the comparison corridor set in corridors.py
+# (COMPARISON = "B25": Fulton St, peak-hour bus lanes; "B46": Utica Ave, bus lanes 7AM-7PM weekdays),
+# for each comparison period in PERIODS:
 # 1) table of % early / on time / late / bunched, plus a bus lane reference table
-# 2) on-time performance by hour of day and by date
-# 3) folium map of route segments and stops
+# 2) lanes on (weekday hours when the comparison street's lanes are in force) vs lanes off: how much bigger the
+#    comparison - Flatbush gap is when the lanes are in force, with a range from resampling days
+# 3) on-time performance by hour of day and by date
+# 4) folium map of route segments and stops
+# B41 Limited trips are left out (see b41_limited.py); SBS routes have their own route_id (B46+) and are not included.
 # Outputs go to figures/, prefixed by period (feb_, apr_).
 
 import os
@@ -11,6 +16,7 @@ import webbrowser
 
 import folium
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 import seaborn as sns
 
@@ -21,16 +27,20 @@ except NameError:  # interactive window
 os.chdir(os.path.dirname(CODE_DIR))
 sys.path.insert(0, CODE_DIR)
 
+from b41_limited import clean_stop_name, find_b41_limited  # noqa: E402
+from corridors import (COMPARE, CORRIDOR_COLORS, CORRIDOR_STREETS, FLATBUSH, LANE_HOURS, LANES_ON_TEXT,  # noqa: E402
+                       MAP_NAME, MAP_ROUTES, NAME, ROUTES, TITLE, COMPARISON, lane_window)
 from join_static_rt import METRICS_ROOT, SERVICE_DATES, SKIP_DATES, STATIC_ROOT  # noqa: E402
 from schedule_status import add_schedule_status, classify  # noqa: E402
 
 pd.set_option("display.width", 200)
-PERIODS = ["Feb", "April", "October"]   # each needs its metrics built first (join_static_rt.py)
+PERIODS = ["Feb", "April"]   # October dropped (Flatbush lane construction); needs metrics (join_static_rt.py)
 OUT = "figures"
 os.makedirs(OUT, exist_ok=True)
 
-ROUTES = {"B41": "Flatbush Ave", "B25": "Fulton St"}   # add "B26": "Fulton St" etc. to compare more routes
-CORRIDOR_COLORS = {"Flatbush Ave": "#2a78d6", "Fulton St": "#eb6834"}
+# ROUTES, CORRIDOR_STREETS (the street each route is compared on), colors, file names and the lanes on window
+# come from corridors.py. Bunching only counts stops on the corridor street, so the B41 on Livingston St /
+# Avenue N / Veterans Av and the comparison route past either end of its street are left out.
 STATUS_COLORS = {"early": "#eda100", "on_time": "#0ca30c", "late": "#d03b3b"}
 STATUS_LABELS = {"early": "Early", "on_time": "On time", "late": "Late"}
 INK, MUTED, GRID = "#0b0b0b", "#52514e", "#e1e0d9"
@@ -40,6 +50,16 @@ sns.set_theme(style="whitegrid", rc={"grid.color": GRID, "axes.edgecolor": GRID,
 
 
 # %% Load each period's metrics for the two routes and add early / on time / late
+def on_corridor_street(route_ids, stop_names):
+    # True if the stop is on the route's corridor street. The street can be either part of the stop name
+    # ("FLATBUSH AV/TROY AV" or "GRAND ARMY PLAZA/FLATBUSH AV"); the whole part has to match, so
+    # "OLD FULTON ST/HICKS ST" is not on Fulton St.
+    parts = stop_names.str.replace(" / ", "/").str.replace(" /", "/").str.split("/")
+    street, cross_street = parts.str[0].str.strip(), parts.str[1].str.strip()
+    target = route_ids.map(CORRIDOR_STREETS)
+    return street.eq(target) | cross_street.eq(target)
+
+
 def load_period(period):
     start, end = (pd.Timestamp(d) for d in SERVICE_DATES[period])
     metrics = os.path.join(METRICS_ROOT, period)
@@ -47,13 +67,33 @@ def load_period(period):
     arrivals = pd.read_parquet(os.path.join(metrics, "brooklyn_arrivals.parquet"), filters=route_filter)
     trips = pd.read_parquet(os.path.join(metrics, "brooklyn_trips.parquet"), filters=route_filter)
     headways = pd.read_parquet(os.path.join(metrics, "brooklyn_headways.parquet"), filters=route_filter,
-                               columns=["route_id", "direction_id", "stop_id", "bunched"])
+                               columns=["route_id", "direction_id", "stop_id", "stop_name", "service_date",
+                                        "arrival_local", "hour", "bunched"])
+    headways["on_corridor_street"] = on_corridor_street(headways["route_id"], headways["stop_name"])
+
+    # B41 Limited: leave its trips out of early / on time / late and the maps (local vs local).
+    # For bunching, the scheduled gap counts Local and Limited buses together, which is right only where both stop.
+    # At local-only stops a Limited bus drives past without stopping, so B41 bunching only uses the stops that
+    # every B41 bus serves (and keeps the Limited buses there, since riders can take either).
+    # (The Limited trips are dropped from arrivals and trips below, after the schedule matching, which needs
+    # all of a route's trips.)
+    limited_trips, local_only = find_b41_limited(arrivals)
+    local_only_key = set(zip(local_only["direction_id"], local_only["stop_name"]))
+    at_local_only = [(r == "B41") and ((d, s) in local_only_key) for r, d, s in
+                     zip(headways["route_id"], headways["direction_id"], clean_stop_name(headways["stop_name"]))]
+    headways = headways[~pd.Series(at_local_only, index=headways.index)]
+    headways["lane_window"] = lane_window(headways["arrival_local"])
+    print(f"{period}: B41 Limited trips left out: {len(limited_trips)}; local-only B41 stops (no bunching): "
+          f"{len(local_only)}")
     static_routes = pd.read_csv(os.path.join(STATIC_ROOT, period, "mta_bus_routes.csv"), dtype=str)
     static_routes = static_routes[static_routes["route_id"].isin(ROUTES)]
     stops = pd.read_csv(os.path.join(STATIC_ROOT, period, "mta_bus_stops.csv"), dtype={"stop_id": str},
                         usecols=["stop_id", "stop_name", "stop_lat", "stop_lon"])
 
     arrivals, trips = add_schedule_status(arrivals, trips, static_routes)
+    arrivals = arrivals[~arrivals["trip_uid"].isin(limited_trips)].copy()
+    trips = trips[~trips["trip_uid"].isin(limited_trips)]
+    arrivals["lane_window"] = lane_window(arrivals["arrival_local"])
     arrivals["corridor"] = arrivals["route_id"].map(ROUTES)
     headways["corridor"] = headways["route_id"].map(ROUTES)
     label = f"{start:%b} {start.day}-{end.day} 2025"   # e.g. "Feb 1-14 2025"
@@ -96,6 +136,10 @@ def save_table(df, path, title, wrap=22):
 
 def summary_table(d):
     tp, headways = d["tp"], d["headways"]
+    # Bunching: only stops on the corridor street (Flatbush Av / the comparison street).
+    # Early / on time / late stays at the schedule checkpoints, some of which are off the corridor street
+    # (B41: Court St, Joralemon St, Livingston St/Nevins St), so it covers the whole route up to each checkpoint.
+    headways = headways[headways["on_corridor_street"]]
     status_pct = tp.groupby("corridor")["status"].value_counts(normalize=True).unstack().mul(100)
     return pd.DataFrame({
         "Route": tp.groupby("corridor")["route_id"].first(),
@@ -125,9 +169,9 @@ summaries = {}
 for period, d in data.items():
     summaries[period] = summary_table(d)
     print(f"\n{period}:\n" + summaries[period].to_string(index=False))
-    summaries[period].to_csv(os.path.join(OUT, f"{d['prefix']}_flatbush_vs_fulton_summary.csv"), index=False)
-    save_table(summaries[period], os.path.join(OUT, f"{d['prefix']}_flatbush_vs_fulton_summary.png"),
-               f"Flatbush Ave vs Fulton St, {d['label']}")
+    summaries[period].to_csv(os.path.join(OUT, f"{d['prefix']}_{NAME}_summary.csv"), index=False)
+    save_table(summaries[period], os.path.join(OUT, f"{d['prefix']}_{NAME}_summary.png"),
+               f"{TITLE} (local buses), {d['label']}")
     save_table(checkpoint_table(d), os.path.join(OUT, f"{d['prefix']}_schedule_checkpoints.png"),
                f"Schedule checkpoints, {d['label']}: where early / on time / late is measured")
 
@@ -135,8 +179,8 @@ for period, d in data.items():
 by_period = pd.concat([s.assign(Period=data[p]["label"]) for p, s in summaries.items()])
 by_period = by_period[["Corridor", "Route", "Period", "% Early", "% On time", "% Late", "% Bunched"]]
 by_period = by_period.sort_values("Corridor", kind="stable")
-by_period.to_csv(os.path.join(OUT, "flatbush_vs_fulton_by_period.csv"), index=False)
-save_table(by_period, os.path.join(OUT, "flatbush_vs_fulton_by_period.png"), "Flatbush Ave vs Fulton St by period")
+by_period.to_csv(os.path.join(OUT, f"{NAME}_by_period.csv"), index=False)
+save_table(by_period, os.path.join(OUT, f"{NAME}_by_period.png"), f"{TITLE} by period")
 
 
 # %% Chart: each measure across the comparison periods
@@ -156,27 +200,155 @@ for corridor, g in trend.groupby("Corridor"):   # label the lines at the right e
 axes[-1].set_xlim(right=len(PERIODS) - 0.4)
 handles = [plt.Line2D([], [], color=c, marker="o", linewidth=2, label=k) for k, c in CORRIDOR_COLORS.items()]
 fig.legend(handles=handles, loc="upper right", frameon=False, ncol=2)
-fig.suptitle("Flatbush Ave vs Fulton St across 2025 comparison periods", x=0.01, ha="left", fontsize=13,
-             weight="bold")
+fig.suptitle(f"{TITLE} (local buses) across 2025 comparison periods", x=0.01, ha="left",
+             fontsize=13, weight="bold")
 fig.text(0.01, -0.04, "Early / on time / late are measured at schedule checkpoints; February's B41 number uses fewer "
-         "checkpoints than April and October.\nBunched = share of arrivals less than a quarter of the scheduled gap "
-         "behind the bus ahead.", fontsize=8.5, color=MUTED)
+         "checkpoints than April. B41 Limited trips are left out.\nBunched = share of arrivals less than a quarter "
+         f"of the scheduled gap behind the bus ahead, at stops on {FLATBUSH} / {COMPARE} only "
+         "(B41: stops every B41 bus serves).", fontsize=8.5, color=MUTED)
 fig.tight_layout()
-fig.savefig(os.path.join(OUT, "flatbush_vs_fulton_trends.png"), dpi=200, bbox_inches="tight")
+fig.savefig(os.path.join(OUT, f"{NAME}_trends.png"), dpi=200, bbox_inches="tight")
 plt.show()
 
 # Bus lane reference table (status during the 2025 study periods)
-bus_lanes = pd.DataFrame([
-    ["Fulton St (eastbound)", "B25, B26", "Flatbush Ave & Ft. Greene Pl", "May 2018", "Peak hour (4-7pm weekdays)"],
-    ["Fulton St (westbound)", "B25, B26", "S. Oxford St & Hudson Ave", "May 2018", "Peak hour (7-10am weekdays)"],
-    ["Fulton St", "B25, B26", "Lafayette Ave & Grand Ave", "Summer 2018",
-     "Peak hour (N side 7-10am, S side 2-7pm weekdays)"],
-    ["Flatbush Ave", "B41", "37 intersections", "2022", "No bus lane; transit signal priority only"],
+# Rows come from data/Comparison Periods/NYC_buslanesegments.xlsx (Utica: endpoints are the nearest B46 stops).
+# Utica hours use the file's Days text (Mon-Fri); NYC DOT says the Utica lanes are camera-enforced Mon-Fri 7AM-7PM.
+COMPARISON_LANES = {
+    "B25": [
+        ["Fulton St (Fulton Mall)", "B25, B26", "Boerum Pl & Flatbush Ave", "Sept 1984", "Busway, 24 hours"],
+        ["Fulton St (eastbound)", "B25, B26", "Flatbush Ave & Ft. Greene Pl", "May 2018", "Peak hour (4-7pm weekdays)"],
+        ["Fulton St (westbound)", "B25, B26", "S. Oxford St & Hudson Ave", "May 2018", "Peak hour (7-10am weekdays)"],
+        ["Fulton St", "B25, B26", "Lafayette Ave & Grand Ave", "Summer 2018",
+         "Peak hour (N side 7-10am, S side 2-7pm weekdays)"],
+    ],
+    "B46": [
+        ["Utica Ave (northbound)", "B46, B46 SBS", "Fillmore Ave & Linden Blvd (2.65 mi)", "Oct 2015",
+         "Curbside, 7AM-7PM weekdays"],
+        ["Utica Ave (southbound)", "B46, B46 SBS", "Avenue O & Church Ave (2.35 mi)", "Oct 2015",
+         "Curbside, 7AM-7PM weekdays"],
+        ["Utica Ave (both directions)", "B46, B46 SBS", "Church Ave / Linden Blvd & Eastern Pkwy (about 2 mi)",
+         "1999-2014 (mostly Aug 2014)", "Offset and curbside, 7AM-7PM weekdays"],
+        ["Utica Ave (short pieces)", "B46, B46 SBS", "Near Kings Hwy, and Bergen St & Fulton St (about 0.4 mi)",
+         "2015-2019", "Curbside, 7AM-7PM every day"],
+        ["Utica Ave", "B46 SBS", "Whole corridor", "July 2016", "Select Bus Service starts (off-board fare)"],
+    ],
+}
+FLATBUSH_LANES = [
+    ["Flatbush Ave", "B41", "37 intersections", "2022", "Transit signal priority (not a bus lane)"],
+    ["Flatbush Ave", "B41", "Grand Army Plaza (158 ft)", "2011", "Curbside, 24 hours"],
+    ["Flatbush Ave (northbound)", "B41", "Avenue T & Avenue S (about 1,130 ft)", "Sept 2024", "Offset, 24 hours"],
+    ["Flatbush Ave", "B41", "Atlantic Ave & Livingston St", "Oct 2, 2025 (after the study periods)",
+     "Center-running"],
     ["Flatbush Ave", "B41", "Livingston St & Grand Army Plaza", "Late 2026 (after study period)",
      "Center-running"],
-], columns=["Street", "Routes", "Endpoints", "Installation Date", "Type of Bus Lane"])
-bus_lanes.to_csv(os.path.join(OUT, "bus_lanes_flatbush_fulton.csv"), index=False)
-save_table(bus_lanes, os.path.join(OUT, "bus_lanes_flatbush_fulton.png"), "Bus lanes on the study corridors")
+]
+bus_lanes = pd.DataFrame(COMPARISON_LANES[COMPARISON] + FLATBUSH_LANES,
+                         columns=["Street", "Routes", "Endpoints", "Installation Date", "Type of Bus Lane"])
+bus_lanes.to_csv(os.path.join(OUT, f"bus_lanes_{MAP_NAME}.csv"), index=False)
+save_table(bus_lanes, os.path.join(OUT, f"bus_lanes_{MAP_NAME}.png"), "Bus lanes on the study corridors")
+
+
+# %% Lanes on vs lanes off
+# "Lanes on" = the weekday hours when the comparison street's lanes are in force (corridors.LANE_HOURS:
+# Fulton St 7-10AM and 4-7PM, Utica Ave 7AM-7PM). "Lanes off" = every other hour, and weekends.
+# Flatbush has (almost) no lanes in either window, so it shows what the time of day does without lanes.
+# Gap = comparison - Flatbush. Extra gap with lanes on = gap (lanes on) - gap (lanes off): the part of its
+# advantage that only shows up while the lanes are in force. For % on time a positive extra gap favors the lanes;
+# for % bunched a negative one does (less bunching).
+# 95% range: resample the service days with replacement 1,000 times (trips on the same day aren't independent).
+RESAMPLES = 1000
+rng = np.random.default_rng(2025)
+
+
+def counts_by_day(d):
+    # One row per service day, corridor and window: arrivals on time / checked, and bunched / checked.
+    # On time uses weekdays only, so both windows are measured at the same checkpoints: the B41 has no Saturday
+    # checkpoint, and the B46's weekday checkpoint (Utica Av/Kings Hwy) differs from its weekend ones (Flatbush
+    # Av/Avenue T, Broadway/Marcy Av). Bunching is measured at every corridor stop, so it keeps weekends.
+    tp = d["tp"][d["tp"]["arrival_local"].dt.dayofweek < 5]
+    tp = tp.assign(on_time=tp["status"].eq("on_time"))
+    hw = d["headways"][d["headways"]["on_corridor_street"]].dropna(subset=["bunched"])
+    hw = hw.assign(bunched=hw["bunched"].astype(bool))
+    on_time = tp.groupby(["service_date", "corridor", "lane_window"])["on_time"].agg(["sum", "count"])
+    bunched = hw.groupby(["service_date", "corridor", "lane_window"])["bunched"].agg(["sum", "count"])
+    return {"% On time (weekdays)": on_time, "% Bunched": bunched}
+
+
+def extra_gap(counts):
+    # counts: sum and count by corridor and window (already added up over days) -> (table of %, extra gap)
+    pct = (counts["sum"] / counts["count"] * 100).unstack("lane_window")
+    gap = pct.loc[COMPARE] - pct.loc[FLATBUSH]
+    return pct, gap["lanes on"] - gap["lanes off"]
+
+
+split_rows = []
+for period, d in data.items():
+    for measure, by_day in counts_by_day(d).items():
+        pct, extra = extra_gap(by_day.groupby(["corridor", "lane_window"]).sum())
+        days = by_day.index.get_level_values("service_date").unique()
+        resampled = []
+        for _ in range(RESAMPLES):
+            pick = rng.choice(days, size=len(days), replace=True)
+            sample = by_day.loc[pick].groupby(["corridor", "lane_window"]).sum()   # .loc keeps repeated days
+            resampled.append(extra_gap(sample)[1])
+        low, high = np.percentile(resampled, [2.5, 97.5])
+        split_rows.append({
+            "Period": d["label"], "Measure": measure,
+            "Lanes on: Flatbush": pct.loc[FLATBUSH, "lanes on"],
+            f"Lanes on: {COMPARE}": pct.loc[COMPARE, "lanes on"],
+            "Lanes off: Flatbush": pct.loc[FLATBUSH, "lanes off"],
+            f"Lanes off: {COMPARE}": pct.loc[COMPARE, "lanes off"],
+            "Extra gap with lanes on": extra,
+            "95% range": f"{low:+.1f} to {high:+.1f}",
+        })
+lanes_split = pd.DataFrame(split_rows).round(1)
+print(f"\nLanes on vs lanes off ({COMPARE} - Flatbush gap):\n" + lanes_split.to_string(index=False))
+lanes_split.to_csv(os.path.join(OUT, f"{NAME}_lanes_on_off.csv"), index=False)
+save_table(lanes_split, os.path.join(OUT, f"{NAME}_lanes_on_off.png"),
+           f"Lanes on ({LANES_ON_TEXT}) vs lanes off: how much bigger is {COMPARE}'s advantage with lanes on?",
+           wrap=18)
+
+
+# Check: on weekdays, the comparison - Flatbush gap hour by hour. If the lanes matter, the gap should change
+# when they switch on and off (shaded hours), not drift slowly through the day.
+def gap_by_hour(d):
+    weekday_tp = d["tp"][d["tp"]["arrival_local"].dt.dayofweek < 5]
+    weekday_hw = d["headways"][d["headways"]["on_corridor_street"] & (d["headways"]["arrival_local"].dt.dayofweek < 5)]
+    weekday_hw = weekday_hw.dropna(subset=["bunched"])
+    on_time = weekday_tp.groupby(["corridor", "hour"])["status"].agg(
+        pct=lambda s: s.eq("on_time").mean() * 100, n="size")
+    bunched = weekday_hw.groupby(["corridor", "hour"])["bunched"].agg(
+        pct=lambda s: s.astype(bool).mean() * 100, n="size")
+    rows = []
+    for measure, df in [("% On time", on_time), ("% Bunched", bunched)]:
+        df = df[df["n"] >= 20]["pct"].unstack("corridor").dropna()   # hours with enough buses on both routes
+        rows.append((df[COMPARE] - df[FLATBUSH]).rename("gap").reset_index().assign(measure=measure))
+    return pd.concat(rows).assign(period=f"{d['start']:%b}")
+
+
+hourly = pd.concat([gap_by_hour(d) for d in data.values()])
+PERIOD_STYLES = {"Feb": ("#52514e", "o"), "Apr": ("#0b0b0b", "s")}
+fig, axes = plt.subplots(1, 2, figsize=(13, 4.2))
+for ax, measure in zip(axes, ["% On time", "% Bunched"]):
+    for start, end in LANE_HOURS:
+        ax.axvspan(start, end, color="#f0efec", zorder=0)
+    ax.axhline(0, color=MUTED, linewidth=1)
+    for period, g in hourly[hourly["measure"].eq(measure)].groupby("period"):
+        color, marker = PERIOD_STYLES.get(period, (MUTED, "o"))
+        ax.plot(g["hour"], g["gap"], color=color, marker=marker, markersize=5, linewidth=2, label=period)
+    ax.set_title(f"{measure.removeprefix('% ')}: {COMPARE} minus Flatbush (points)", loc="left", fontsize=11)
+    ax.set_xlabel("Time of day (weekdays; shaded = lanes on)")
+    ax.set_xticks(range(0, 24, 3))
+    ax.xaxis.set_major_formatter(lambda h, _: f"{int(h) % 12 or 12}{'am' if h < 12 else 'pm'}")
+axes[0].set_ylabel("Gap (percentage points)")
+axes[0].legend(frameon=False, loc="upper left")
+fig.suptitle(f"Does {COMPARE}'s advantage change when its lanes switch on?", x=0.01, ha="left", fontsize=13,
+             weight="bold")
+fig.text(0.01, -0.04, "Weekdays only. Hours with fewer than 20 arrivals on either route are left out. "
+         f"Above 0 = {COMPARE} higher.", fontsize=8.5, color=MUTED)
+fig.tight_layout()
+fig.savefig(os.path.join(OUT, f"{NAME}_gap_by_hour.png"), dpi=200, bbox_inches="tight")
+plt.show()
 
 
 # %% Charts: when is on-time performance highest? By hour of day (weekdays) and by date
@@ -273,8 +445,8 @@ def stop_status(d):
 BUNCH_BINS = [(0.10, "#9ec5f4", "Under 10%"), (0.15, "#3987e5", "10-15%"), (1.01, "#184f95", "15% or more")]
 # Corridor labels: street name and the routes running on it, placed at the middle stop on that street
 CORRIDOR_LABELS = {   # mapped route: (street in stop names, routes on the corridor, label offset in pixels)
-    "B41": ("FLATBUSH AV", "B41", (-16, 22)),          # to the right of the line
-    "B25": ("FULTON ST", "B25 (shown), B26", (75, 58)),  # above the line
+    route_id: (CORRIDOR_STREETS[route_id], MAP_ROUTES[route_id], (-16, 22))   # to the right of the line
+    for route_id in ROUTES
 }
 
 
@@ -333,7 +505,7 @@ def make_map(d):
     legend = (
         '<div style="position:fixed;bottom:24px;left:24px;z-index:9999;background:white;padding:10px 12px;'
         'border:1px solid #ccc;border-radius:6px;font:12px system-ui,sans-serif;color:#0b0b0b">'
-        f"<b>B41 Flatbush Ave &amp; B25 Fulton St, {d['label']}</b>"
+        f"<b>B41 {FLATBUSH} &amp; {COMPARISON} {COMPARE} (local buses), {d['label']}</b>"
         '<div style="margin-top:6px"><b>Most common status</b></div>'
         + "".join(swatch.format(STATUS_COLORS[k], STATUS_LABELS[k]) for k in STATUS_COLORS)
         + '<div style="margin-top:6px"><b>Bunched</b> (toggle layer)</div>'
@@ -346,7 +518,7 @@ def make_map(d):
 
 for d in data.values():
     m = make_map(d)
-    map_path = os.path.abspath(os.path.join(OUT, f"{d['prefix']}_flatbush_fulton_map.html"))
+    map_path = os.path.abspath(os.path.join(OUT, f"{d['prefix']}_{MAP_NAME}_map.html"))
     m.save(map_path)
     print("Map saved to", map_path)
     try:

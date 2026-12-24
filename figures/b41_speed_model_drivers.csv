@@ -1,0 +1,6 @@
+Term,Effect on speed (mph),95% low,95% high,p-value
+April (vs February),0.084,-0.017,0.185,0.105
+Weekend (vs weekday),0.564,0.401,0.727,0.0
+Toward Kings Plaza (vs toward Downtown),0.102,0.066,0.138,0.0
+Last finished trip's speed (per 1 mph),0.157,0.122,0.192,0.0
+Trip before that (per 1 mph),0.125,0.081,0.168,0.0

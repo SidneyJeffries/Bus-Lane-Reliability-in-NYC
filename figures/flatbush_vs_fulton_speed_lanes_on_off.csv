@@ -1,0 +1,9 @@
+Period,Corridor,Route,Window,Bus trips over segments,% of street with lane in force,Average mph
+Apr 1-14 2025,Flatbush Ave,B41,lanes on,20797,0.5,6.95
+Apr 1-14 2025,Fulton St,B25,lanes on,17354,21.49,5.88
+Feb 1-14 2025,Flatbush Ave,B41,lanes on,20659,0.53,6.52
+Feb 1-14 2025,Fulton St,B25,lanes on,17167,21.55,5.72
+Apr 1-14 2025,Flatbush Ave,B41,lanes off,75090,0.5,8.12
+Apr 1-14 2025,Fulton St,B25,lanes off,49249,11.56,6.7
+Feb 1-14 2025,Flatbush Ave,B41,lanes off,73334,0.53,7.73
+Feb 1-14 2025,Fulton St,B25,lanes off,49470,11.85,6.74

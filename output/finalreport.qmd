@@ -1,1 +1,363 @@
+---
+title: "Bus Lane Reliability in NYC: Flatbush Ave vs Fulton St"
+subtitle: "On-time performance, bunching and speed for Brooklyn local buses, February and April 2025"
+author: "Sidney Jeffries"
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    number-sections: true
+    embed-resources: true
+    fig-align: center
+    theme: cosmo
+    df-print: kable
+    code-copy: true
+    include-in-header:
+      text: |
+        <style>
+        details.report-code { margin: 0.4rem 0 1.2rem; border: 1px solid #e1e0d9; border-radius: 6px; padding: 0.35rem 0.75rem; }
+        details.report-code > summary { cursor: pointer; font-weight: 600; color: #2a78d6; }
+        details.report-code .code-src { font-weight: 400; color: #52514e; font-size: 0.85em; margin-left: 0.4rem; }
+        details.report-code[open] > summary { margin-bottom: 0.5rem; }
+        </style>
+filters:
+  - include-code.lua
+---
 
+
+# Introduction
+
+Bus lanes are meant to make buses faster and more reliable by keeping them out of general traffic. This study asks whether that shows up in the data for two Brooklyn corridors:
+
+- **Fulton St (B25 local)**, which has bus lanes: the 24-hour Fulton Mall busway downtown, plus peak-hour lanes added in 2018 (westbound 7–10 AM, eastbound 4–7 PM on weekdays).
+- **Flatbush Ave (B41 local)**, which is nearly lane-free. It has two short pieces of lane (about 160 ft at Grand Army Plaza and about 1,130 ft northbound between Avenue S and Avenue T) and transit signal priority at 37 intersections. Under 1% of the measured B41 route has a bus lane, compared with 28% of the measured B25 route.
+
+The study compares the two corridors on three measures: **on-time performance**, **bunching** and **average speed**. It then builds a **model of B41 trip speed** from the 2025 data and uses it to estimate **how fast the B41 could be on Flatbush Ave with a bus lane**.
+
+The two corridors are different streets with different riders, stop spacing and traffic, so a raw comparison doesn't isolate the lanes. To get closer to the lane effect, the study also compares the gap between the corridors when Fulton's lanes are in force (the weekday peaks) with the gap at all other times (@sec-lanes-on-off).
+
+# Data and methods
+
+## Data sources
+
+| Source | What it gives | Script |
+|---|---|---|
+| MTA GTFS-Realtime bus feed (archived) | Bus GPS positions (vehicle location updates) for every Brooklyn route | `gtfsrt.py` |
+| Transitland GTFS static snapshots | The scheduled timetable, stops and schedule checkpoints for each period | `gtfs.py` |
+| NYC DOT bus lane segments (`NYC_buslanesegments.xlsx`) | Where each bus lane is, its direction, hours, days and opening year | `predict_otp.py` |
+
+: Data sources {#tbl-sources}
+
+`join_static_rt.py` joins the GPS feed to the static schedule and estimates when each bus arrived at each stop. Stops the feed skipped between two reported stops are filled in by interpolation. From these arrivals it computes trip running times, stop-to-stop travel times and headways (the time between consecutive buses at a stop).
+
+## Comparison periods
+
+The study planned four two-week periods in 2025: early February, April, July and October. **Only February and April worked**, so the results below use those two:
+
+| Period | Dates | Used? | Why |
+|---|---|---|---|
+| February | Feb 1–14, 2025 | Yes | Full GPS and schedule coverage |
+| April | Apr 1–14, 2025 | Yes | Full coverage. Apr 14 (spring recess) runs a no-school timetable but matches the schedule fully |
+| July | Jul 1–14, 2025 | No | The GPS files for Jul 8–14 are missing, and the downloaded folders mix in August dates |
+| October | Oct 1–14, 2025 | No | New center-running bus lanes opened on Flatbush Ave (Atlantic Ave to Livingston St) on **Oct 2, 2025**, inside the window, so Flatbush was no longer a no-lane corridor and was under construction |
+
+: Comparison periods {#tbl-periods}
+
+## Which buses and stops are compared
+
+- **Local buses only.** The B41 Limited runs under the same route ID as the B41 local. Limited trips (34–38% of B41 trips in these periods) are detected by their filled-in arrivals at local-only stops (`b41_limited.py`) and left out. Without this step, Flatbush looks faster than it really is for a local bus.
+- **Corridor street only.** Bunching and speed only count stops on the corridor street, Flatbush Av or Fulton St, matched as a whole part of the stop name. So "Old Fulton St" does not count, and neither does the B41 on Livingston St downtown or near Kings Plaza.
+- **The Oct 2025 lane stretch is left out.** B41 segments touching the Atlantic Ave–Livingston St stops are left out in every period, so all periods use the same segments.
+
+```{.python include="../code/b41_limited.py" start="def find_b41_limited" end="return limited_trips, local_only" summary="Show code: finding B41 Limited trips"}
+```
+
+```{.python include="../code/flatbush_vs_fulton.py" start="def on_corridor_street" end="return street.eq(target) | cross_street.eq(target)" summary="Show code: the corridor-street rule"}
+```
+
+## Measures
+
+**On time.** This uses the MTA standard at each route's schedule checkpoint stop: *early* = more than 1 minute early, *late* = more than 5 minutes late, *on time* = in between (`schedule_status.py`). The schedule only gives times at the checkpoints, so on-time performance is measured there and not at every stop (@fig-checkpoints).
+
+```{.python include="../code/schedule_status.py" start="EARLY_S = 60" end="index=deviation_s.index, dtype=\"string\")" summary="Show code: early / on time / late thresholds"}
+```
+
+**Bunched.** The share of arrivals that come less than a quarter of the scheduled headway behind the bus ahead. For the B41, bunching uses only stops served by every B41 bus, because the scheduled headway counts Local and Limited buses together.
+
+```{.python include="../code/join_static_rt.py" start="def compute_headways" end="h[\"gapped\"] =" summary="Show code: headways and bunching"}
+```
+
+**Speed.** Straight-line miles between stops divided by the median travel time between them, added up over all corridor-street segments. The first and last segment of each trip are left out, because they can include layover time.
+
+```{.python include="../code/predict_otp.py" start="# Summary: B41 on Flatbush Av vs the comparison route" end="speed_gap = speed_gap.reset_index()" summary="Show code: corridor speed, lanes on vs lanes off"}
+```
+
+## Lanes on vs lanes off {#sec-method-lanes}
+
+Fulton St's peak lanes are in force on weekdays 7–10 AM and 4–7 PM. Those hours are **lanes on**, and every other hour plus weekends is **lanes off**. The same clock hours apply to both routes. Because Flatbush has almost no lanes in either window, its change between windows shows what time of day does on its own (heavier peak traffic, more riders). The estimate of the lane effect is:
+
+$$
+\text{extra gap} = (\text{Fulton} - \text{Flatbush})_{\text{lanes on}} - (\text{Fulton} - \text{Flatbush})_{\text{lanes off}}
+$$
+
+For on-time performance and speed, a positive extra gap favors the lanes. For bunching, a negative one does. On-time uses weekdays only, so both windows are measured at the same checkpoints. The 95% ranges come from resampling the service days 1,000 times, because trips on the same day are not independent.
+
+```{.python include="../code/corridors.py" start="def lane_window" end="return (is_weekday & in_hours)" summary="Show code: the lanes-on window"}
+```
+
+```{.python include="../code/flatbush_vs_fulton.py" start="RESAMPLES = 1000" end="lanes_split = pd.DataFrame(split_rows).round(1)" summary="Show code: extra gap and the resampled 95% ranges"}
+```
+
+# Corridors and bus lanes
+
+![Bus lanes on the two study corridors and their status during the 2025 study periods.](../figures/bus_lanes_flatbush_fulton.png){#fig-lanes}
+
+During the lanes-on window, 21.5% of the measured Fulton St route had a lane in force. During lanes off it was 11.6–11.9%, mostly the 24-hour Fulton Mall busway. On Flatbush it was 0.5% in both windows.
+
+::: {.callout-note}
+## Fulton's lanes are one direction at a time
+At each peak only one direction has a lane: westbound in the morning, eastbound in the afternoon. "Lanes on" still includes buses going the other way, so the lanes-on vs lanes-off estimates below understate the effect on the direction that has the lane.
+:::
+
+# Results
+
+## On-time performance and bunching
+
+![Early, on time, late and bunched, by corridor and period.](../figures/flatbush_vs_fulton_by_period.png){#fig-by-period}
+
+| Corridor | Period | % Early | % On time | % Late | % Bunched |
+|---|---|---:|---:|---:|---:|
+| Flatbush Ave (B41) | Feb 1–14 | 21.0 | 31.8 | 47.2 | 17.6 |
+| Flatbush Ave (B41) | Apr 1–14 | 21.1 | 42.9 | 36.0 | 17.0 |
+| Fulton St (B25) | Feb 1–14 | 31.4 | 41.3 | 27.3 | 15.3 |
+| Fulton St (B25) | Apr 1–14 | 27.7 | 42.0 | 30.3 | 15.1 |
+
+: On-time and bunching summary, local buses {#tbl-summary}
+
+```{.python include="../code/flatbush_vs_fulton.py" start="def summary_table" end=".round(1).reset_index().rename(columns={\"corridor\": \"Corridor\"})" summary="Show code: the summary table"}
+```
+
+![The same measures across the two comparison periods.](../figures/flatbush_vs_fulton_trends.png){#fig-trends}
+
+- **Bunching** is lower on Fulton St in both periods, by about 2 percentage points (15.1–15.3% vs 17.0–17.6%).
+- **On time:** in February, Fulton was on time much more often than Flatbush (41.3% vs 31.8%), and Flatbush buses were late almost half the time. By April the two were about even (42.0% vs 42.9%). The February B41 number is less reliable. Only about 31% of B41 trips passed a February checkpoint, against 75% in April, and February has no weekday checkpoint toward Downtown (@fig-checkpoints).
+- On-time performance is low on both corridors. Most misses are real: there's a wide spread of deviations against a 6-minute on-time window, buses leave the terminal late, and frequent routes are run for even spacing more than for the timetable.
+
+### When during the day
+
+![On-time performance by hour of day (weekdays) and by date, February 2025.](../figures/feb_on_time_by_hour_and_date.png){#fig-otp-feb}
+
+![On-time performance by hour of day (weekdays) and by date, April 2025.](../figures/apr_on_time_by_hour_and_date.png){#fig-otp-apr}
+
+### Where on-time performance is measured
+
+::: {#fig-checkpoints layout-ncol=1}
+![February 2025](../figures/feb_schedule_checkpoints.png)
+
+![April 2025](../figures/apr_schedule_checkpoints.png)
+
+Schedule checkpoints, where early / on time / late is measured.
+:::
+
+The checkpoints are uneven between the routes. The B25's eastbound checkpoint, Old Fulton St/Elizabeth Pl, is near the start of the route, so it mostly measures departure punctuality, not the Fulton St lane stretch. Only the westbound checkpoint (Fulton St/Tompkins Av) is on the corridor. The B41's checkpoints move between periods. This is why the bunching and speed results, which use every corridor stop, are stronger evidence than on-time performance.
+
+## Lanes on vs lanes off {#sec-lanes-on-off}
+
+![How much the Fulton – Flatbush gap changes when Fulton's lanes are in force. 95% ranges come from resampling service days.](../figures/flatbush_vs_fulton_lanes_on_off.png){#fig-lanes-on-off}
+
+| Period | Measure | Extra gap with lanes on | 95% range |
+|---|---|---:|---|
+| Feb 1–14 | % On time (weekdays) | +18.8 | +10.7 to +26.8 |
+| Feb 1–14 | % Bunched | −2.6 | −5.2 to −0.3 |
+| Apr 1–14 | % On time (weekdays) | +2.7 | −4.2 to +7.9 |
+| Apr 1–14 | % Bunched | −4.5 | −7.1 to −1.9 |
+
+: Extra Fulton advantage when its lanes are in force (percentage points) {#tbl-lanes-on-off}
+
+- **Bunching:** in both periods, Fulton bunches less than Flatbush by a further 2.6–4.5 points while its lanes are in force. Neither range includes zero. This is the most consistent lane-related result in the study.
+- **On time:** the February extra gap is large (+18.8 points), but it comes mostly from Flatbush dropping to 15.5% on time at the peaks, measured at the one weekday checkpoint February has. April's estimate is small, and its range includes zero, so on-time performance doesn't give a clear lane effect.
+
+![Weekday gap between the corridors hour by hour. Shaded hours are when Fulton's lanes are in force.](../figures/flatbush_vs_fulton_gap_by_hour.png){#fig-gap-hour}
+
+The hour-by-hour check (@fig-gap-hour) qualifies the bunching result. Fulton's bunching advantage is largest in the morning (about 15 points less bunching at 7 AM), but the advantage starts at 5–6 AM, before the lanes switch on. In the afternoon peak the pattern is mixed. So part of the morning difference likely comes from how the two routes are dispatched early in the day, not only from the lanes.
+
+## Speed
+
+![Average speed on the corridor street with lanes off and lanes on.](../figures/flatbush_vs_fulton_speed.png){#fig-speed}
+
+| Period | Corridor | Miles measured | % with bus lane | Avg mph (all) | Avg mph, lanes off | Avg mph, lanes on |
+|---|---|---:|---:|---:|---:|---:|
+| Feb 1–14 | Flatbush Ave (B41) | 11.3 | 0.5 | 7.46 | 7.73 | 6.52 |
+| Feb 1–14 | Fulton St (B25) | 9.4 | 28.4 | 6.46 | 6.74 | 5.72 |
+| Apr 1–14 | Flatbush Ave (B41) | 12.1 | 0.5 | 7.85 | 8.12 | 6.95 |
+| Apr 1–14 | Fulton St (B25) | 9.4 | 28.4 | 6.46 | 6.70 | 5.88 |
+
+: Average speed on the corridor street, both directions, local buses {#tbl-speed}
+
+- **Overall, Fulton St buses are slower**: about 6.5 mph against 7.5–7.9 mph on Flatbush. Fulton runs through the Fulton Mall and downtown Brooklyn, with closer stops and heavier pedestrian traffic, so the bus lanes don't make it a faster street overall.
+- **But Fulton slows down less at the peaks.** Moving from lanes off to lanes on, Flatbush loses 1.2 mph in both periods. Fulton loses 1.0 mph in February and 0.8 mph in April. The gap between the corridors narrows by **+0.18 mph (Feb)** and **+0.34 mph (Apr)** when the lanes are in force. That points the same way as the bunching result. The effect is modest, and these speed gaps don't have a resampled range yet.
+
+## Maps
+
+The maps show the most common status (early / on time / late) on each stop-to-stop segment, with a layer you can switch on for bunching. Status at stops other than the checkpoint is estimated by carrying each trip's checkpoint deviation along the route. Click a stop for its numbers.
+
+::: {.panel-tabset}
+### February 2025
+```{=html}
+<iframe src="../figures/feb_flatbush_fulton_map.html" width="100%" height="560" style="border:1px solid #e1e0d9;border-radius:6px"></iframe>
+```
+
+### April 2025
+```{=html}
+<iframe src="../figures/apr_flatbush_fulton_map.html" width="100%" height="560" style="border:1px solid #e1e0d9;border-radius:6px"></iframe>
+```
+:::
+
+# Potential B41 speeds with a bus lane
+
+The last part of the study asks **how fast the B41 local could be on Flatbush Av with a bus lane** (`predict_otp.py`, Steps 6 and 7). There are three steps:
+
+1. **Model the B41 as it is.** Build a model of B41 trip speed on Flatbush Av without lanes, and check that it predicts well on data it hasn't seen.
+2. **Measure what a lane does.** The B41 has almost no lanes, so its own data can't show the lane effect. Fulton St can, because its peak-hour lanes switch on and off. The B25 is used only for this step.
+3. **Apply the lane effect to the B41.** Give each B41 trip a lane on its measured Flatbush Av segments and estimate its speed with the lane in force.
+
+## Step 1: The B41 as it is
+
+- **What is predicted:** each B41 local trip's average speed over its Flatbush Av segments (same segments as @tbl-speed). Trips that covered less than 70% (or more than 130%) of the usual distance are left out, because they are mostly GPS gaps. That leaves 6,382 trips.
+- **What it is predicted from:**
+  - the hour the bus reached Flatbush Av, with separate hour patterns for weekdays and weekends and for each direction;
+  - the speeds of the **last two B41 trips in the same direction that had already finished Flatbush Av** when this bus started on it. This is what a dispatcher would know at that moment, so the model never uses information from the future.
+- **Test:** the model is fit on **February** and tested on **April**, which it has never seen.
+
+```{.python include="../code/predict_otp.py" start="# Step 6: Model of B41 local trip speed on Flatbush Av" end="model_results.to_csv(" summary="Show code: trip speeds, the lag steps and the Feb / April test"}
+```
+
+| Model | Mean absolute error (mph) | RMSE (mph) | R² on April |
+|---|---:|---:|---:|
+| February average speed (no model) | 1.31 | 1.68 | 0.00 |
+| Time of day, day type and direction | 0.69 | 0.91 | 0.70 |
+| Time of day + last two trips (full model) | **0.68** | **0.89** | **0.72** |
+
+: B41 speed model, trained on February 2025, tested on April 2025 (3,237 trips) {#tbl-model}
+
+![April 2025 average B41 speed by hour, observed vs predicted by the full model trained on February.](../figures/b41_speed_model.png){#fig-model}
+
+- The full model predicts April trip speeds to within **0.68 mph** on average and explains **72%** of the trip-to-trip variation. That halves the error of simply using the February average, so it is a sound no-lane baseline for the B41.
+- **Time of day does most of the work.** The B41 runs about 9–11 mph overnight and drops to about 5.5–7 mph through the weekday daytime, slowest from late morning to the afternoon peak. Recent trips add a small but real improvement.
+
+To get one number for each factor, a simpler version of the model was fit on both periods together, with hour of day held constant and standard errors clustered by service day:
+
+| Factor | Effect on speed (mph) | 95% range | p-value |
+|---|---:|---|---:|
+| Weekend (vs weekday) | +0.56 | +0.40 to +0.73 | <0.001 |
+| Toward Kings Plaza (vs toward Downtown) | +0.10 | +0.07 to +0.14 | <0.001 |
+| April (vs February) | +0.08 | −0.02 to +0.19 | 0.105 |
+| Last finished trip's speed (per 1 mph) | +0.16 | +0.12 to +0.19 | <0.001 |
+| Trip before that (per 1 mph) | +0.13 | +0.08 to +0.17 | <0.001 |
+
+: What drives B41 local speed on Flatbush Av (R² = 0.70) {#tbl-drivers}
+
+```{.python include="../code/predict_otp.py" start="# What drives B41 speed: one simpler model" end="drivers.to_csv(" summary="Show code: what drives B41 speed"}
+```
+
+::: {.callout-note}
+## Two ways of measuring speed
+The model averages each trip's own speed. @tbl-speed instead adds up the *median* time on each segment. A trip average is pulled down by slow trips, so the model's averages (about 7 mph) are a little below the 7.5–7.9 mph in @tbl-speed. Both use the same segments and trips.
+:::
+
+## Step 2: What a bus lane does to travel time
+
+Most of Fulton St's lanes work only at the weekday peaks, so the same Fulton stop segment is driven with its lane in force at some hours and not at others. On 28 Fulton segments the lane switches on and off. For each stop segment and hour, the study takes the average log travel time and the share of the segment with a lane in force. It then compares:
+
+- each segment with **itself** at other hours (some blocks are always slower), and
+- the **other segments of the same route and direction at the same hour**, day type and period (rush hour slows the whole route).
+
+What's left is how much faster a block gets when its lane switches on, beyond what the rest of the route does at that hour. Lanes that never switch off, like the Fulton Mall busway, don't change, so they don't affect the estimate.
+
+| Comparison | Change in travel time with a lane | 95% range | Speed with lane ÷ without |
+|---|---:|---|---:|
+| Same route and direction at the same hour (**main**) | **−5.4%** | −8.1% to −2.6% | **×1.057** |
+| Both routes at the same hour, ignoring direction (check) | −0.1% | −2.7% to +2.6% | ×1.001 |
+
+: Effect of a bus lane in force on travel time, for a block fully covered by the lane {#tbl-lane-effect}
+
+With its lane in force, a Fulton block takes about **5.4% less time** to drive, so buses are about 5.7% faster there. The check row compares Fulton's lane blocks with every bus on both routes at the same hour, ignoring direction. It finds no effect, because it doesn't allow for Fulton's rush-hour direction getting more congested than the rest of the network. The main estimate therefore rests on one assumption: without the lane, a lane block would slow down at the peak like the other blocks on the same route and direction.
+
+```{.python include="../code/predict_otp.py" start="# Step 7: How fast could the B41 be with a bus lane?" end="lane_effects.round(4).to_csv("  summary="Show code: measuring the lane effect"}
+```
+
+## Step 3: B41 speeds with a lane
+
+Each April B41 trip starts from its Step 1 prediction (the B41 as it is) and gets a lane on all of its measured Flatbush Av segments. While the lane is in force, travel time drops by the main estimate in @tbl-lane-effect. There are two scenarios for when the lane is in force:
+
+- **Weekday peaks (7–10 AM, 4–7 PM):** Fulton St's hours, which is where the effect was measured.
+- **Weekdays 7 AM–7 PM:** the hours most NYC bus lanes work.
+
+![Weekday B41 speed by hour on Flatbush Av: observed, predicted as it is, and predicted with a bus lane in force 7 AM–7 PM.](../figures/b41_speeds_with_lane.png){#fig-with-lane}
+
+| Lane in force | B41 trips at | Predicted now (mph) | With a lane (mph) | 95% range | Minutes saved per trip |
+|---|---|---:|---:|---|---:|
+| Weekday peaks | Weekday peaks | 6.22 | **6.58** | 6.39–6.77 | 2.7 |
+| Weekday peaks | Whole week | 7.27 | 7.35 | 7.31–7.39 | 0.6 |
+| Weekdays 7 AM–7 PM | Weekday midday (10 AM–4 PM) | 5.96 | **6.30** | 6.12–6.48 | 2.8 |
+| Weekdays 7 AM–7 PM | Weekdays 7 AM–7 PM | 6.09 | **6.44** | 6.25–6.62 | 2.7 |
+| Weekdays 7 AM–7 PM | Whole week | 7.27 | 7.42 | 7.34–7.50 | 1.2 |
+
+: Potential B41 local speed on Flatbush Av with a Fulton-style bus lane (April 2025 trips) {#tbl-with-lane}
+
+- With a lane in force, the B41 would run about **0.35 mph faster** at those hours, from about 6.1 to 6.4 mph on weekday daytimes. That saves about **2.7 minutes** on a typical 50-minute run along Flatbush Av.
+- Averaged over the whole week, including nights and weekends when the lane would be off, the gain is smaller: 0.1–0.15 mph.
+- This is the gain from a **Fulton-style** lane: curbside or offset, and measured at the peaks. The lanes being built on Flatbush are center-running, with additional treatments, and keep buses away from double-parked cars, deliveries and turning traffic at the curb. They could do more than this estimate shows.
+
+```{.python include="../code/predict_otp.py" start="# 7b. Potential B41 speeds with a bus lane" end="potential_speeds.to_csv(" summary="Show code: B41 speeds with a lane"}
+```
+
+# Limitations
+
+- **Only two of the four planned comparison periods could be used.** October 2025 had to be dropped because of construction on Flatbush Ave. The center-running bus lane project was under way, and its first section (Atlantic Ave to Livingston St) opened on Oct 2, 2025, inside the October window, so Flatbush was neither a no-lane corridor nor a finished lane corridor. July was dropped because of data availability: the GPS files for Jul 8–14 are missing, and the downloaded folders mix in August dates. With only February and April, the results cover winter and spring conditions, can't show seasonal effects (summer traffic and school-year changes), and each estimate rests on 14 service days per period.
+- **Two different streets.** Fulton and Flatbush differ in more ways than bus lanes (stop spacing, ridership, the Fulton Mall, traffic). The lanes-on vs lanes-off comparison assumes peak-hour traffic would affect both streets the same way without lanes.
+- **The lane effect behind the B41 estimates.** It comes from 28 Fulton St segments whose peak-hour lanes switch on and off, and it is applied to the B41 as a fixed percent. That assumes a Flatbush lane would cut travel time by the same share as Fulton's, at every hour it is in force. Fulton's lanes were put on its most congested blocks, which get worse at rush hour than the rest of the route. That makes the measured effect, and the B41 gains, more likely too small than too large. Comparing against both routes without allowing for direction finds no effect (@tbl-lane-effect), so the estimate depends on the within-route comparison.
+- **On-time measurement.** On-time performance depends on a few checkpoint stops that differ by route, direction and period (@fig-checkpoints). Trips are matched to the schedule by start-time order, and that match drops a whole route/direction/day if one trip is missing from the GPS data. The on-time thresholds (1 min early, 5 min late) will be revisited.
+- **Estimated arrivals.** Some arrivals are interpolated between GPS reports, which smooths stop-level times.
+
+# Next steps
+
+- Add a fall comparison period before the Flatbush construction (suggested: Sept 8–21, 2025, after school starts) and rebuild July once the missing Jul 8–14 files are downloaded.
+- Split the lanes-on vs lanes-off comparison by direction for Fulton St (westbound AM, eastbound PM), and add resampled ranges to the speed gap.
+- Once Flatbush's center-running lanes are open, compare actual B41 speeds against the no-lane and with-lane predictions (@tbl-with-lane), to see whether center-running lanes do more than a Fulton-style lane.
+- Revisit the late threshold and the checkpoint coverage for on-time performance.
+
+# AI Disclaimer
+- ** AI was used to help troubleshoot coding during this project, enhance the prediction model for the B41, and organize the findings within this Quarto document. 
+
+
+# Appendix: code and outputs {.appendix}
+
+| File | What it does |
+|---|---|
+| `code/gtfs.py`, `code/gtfsrt.py` | Load the static schedule and GPS feed for each comparison period |
+| `code/join_static_rt.py` | Join GPS to the schedule; arrivals, headways, bunching, segment travel times |
+| `code/schedule_status.py` | Early / on time / late at schedule checkpoints |
+| `code/b41_limited.py` | Detect B41 Limited trips |
+| `code/corridors.py` | Which route the B41 is compared with (`COMPARISON = "B25"`), and the lanes-on hours |
+| `code/flatbush_vs_fulton.py` | On-time, bunching, lanes on/off, hourly charts and maps (@fig-by-period to @fig-gap-hour) |
+| `code/predict_otp.py` | Bus lane join, corridor speeds (@fig-speed), the B41 speed model (@fig-model) and B41 speeds with a lane (@fig-with-lane) |
+
+All figures are in `figures/`. To rebuild them, run `flatbush_vs_fulton.py` and then `predict_otp.py` from the project folder. Then render this report with `quarto render output/finalreport.qmd`.
+
+## Full scripts
+
+```{.python include="../code/corridors.py" summary="corridors.py: comparison route and lanes-on hours"}
+```
+
+```{.python include="../code/schedule_status.py" summary="schedule_status.py: early / on time / late"}
+```
+
+```{.python include="../code/b41_limited.py" summary="b41_limited.py: B41 Limited detection"}
+```
+
+```{.python include="../code/flatbush_vs_fulton.py" summary="flatbush_vs_fulton.py: on time, bunching, lanes on/off, charts and maps"}
+```
+
+```{.python include="../code/predict_otp.py" summary="predict_otp.py: bus lane join, corridor speeds, the B41 speed model and B41 speeds with a lane"}
+```

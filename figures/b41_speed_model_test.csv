@@ -1,0 +1,4 @@
+Model,Training R-squared,Mean absolute error (mph),Root mean squared error (mph),R-squared,Average miss (mph)
+February average speed (no model),0.0,1.306,1.678,-0.006,0.129
+"Time of day, day type and direction",0.727,0.691,0.911,0.703,0.13
+Time of day + last two trips (full model),0.733,0.682,0.892,0.715,0.103
